@@ -1,0 +1,73 @@
+name: UI Regression
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+  schedule:
+    # Nightly full run at 02:00 UTC, so overnight breakage is found before standup.
+    - cron: '0 2 * * *'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [ chromium, firefox ]
+
+    env:
+      TEST_ENV: ci
+      TEST__BROWSER: ${{ matrix.browser }}
+      TEST__CREDENTIALS__USERNAME: ${{ secrets.TEST_USERNAME || 'standard_user' }}
+      TEST__CREDENTIALS__PASSWORD: ${{ secrets.TEST_PASSWORD || 'secret_sauce' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      - name: Restore
+        run: dotnet restore
+
+      - name: Build
+        run: dotnet build --no-restore --configuration Release
+
+      - name: Install Playwright browsers
+        run: pwsh tests/UiTests/bin/Release/net8.0/playwright.ps1 install --with-deps ${{ matrix.browser }}
+
+      - name: Run tests
+        run: >
+          dotnet test --no-build --configuration Release
+          --logger "trx;LogFileName=test-results-${{ matrix.browser }}.trx"
+          --results-directory TestResults
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.browser }}
+          path: TestResults/
+          retention-days: 14
+
+      - name: Upload failure artifacts (traces, screenshots, logs)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-artifacts-${{ matrix.browser }}
+          path: tests/UiTests/bin/Release/net8.0/artifacts/
+          retention-days: 14
